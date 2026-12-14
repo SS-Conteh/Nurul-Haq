@@ -169,10 +169,19 @@ async function generateReportCard(res, { student, classDoc, subjects, terms, ter
   }
 
   // ── Build the per-subject rows for THIS student ──
+  // EVERY subject the class offers is listed on the card. Only subjects
+  // that have a SUBMITTED grade carry any figures and take part in the
+  // totals / percentages / position. A subject with no submitted grade for
+  // this student (not offered, or not graded yet) is shown as a blank row
+  // and is left out of every calculation.
   const rows = subjects.map((subject) => {
     const [t1, t2, t3] = gradesFor(student._id, subject);
+    if (!t1 && !t2 && !t3) {
+      const empty = { test: "", exam: "", mn: "", rnk: "" };
+      return { subject, max: 100, t1: { ...empty }, t2: { ...empty }, t3: { ...empty }, total: "", mean: "", rank: "", grade: "", remark: "" };
+    }
     const termCell = (g, idx) => {
-      if (!g) return { test: "", exam: "", mn: "0.0", rnk: "-" };
+      if (!g) return { test: "", exam: "", mn: "", rnk: "-" };
       // MN = the plain average of the actual Test and Exam scores entered
       // for this term — e.g. Test 60, Exam 89 -> MN = (60+89)/2 = 74.5.
       const mn = ((g.test || 0) + (g.examScore || 0)) / 2;
@@ -225,13 +234,16 @@ async function generateReportCard(res, { student, classDoc, subjects, terms, ter
   // subjects). The YEARLY columns only exist once Term 3 has actually been
   // graded for this student — term 1, or term 1+2, alone can never produce
   // a yearly total/percentage.
-  const footerSubjCount = subjects.length || 1;
+  // Percentage = sum of MNs / number of subjects actually graded that term
+  // (not every subject in the class — a student who doesn't offer a subject
+  // must not be penalised for it).
+  const countGraded = (key) => rows.filter((r) => r[key].test !== "" || r[key].exam !== "").length || 1;
   const term1Total = (colTotals.t1a + colTotals.t1b) / 2;
   const term2Total = (colTotals.t2a + colTotals.t2b) / 2;
   const term3Total = (colTotals.t3a + colTotals.t3b) / 2;
-  const term1Pct = term1Total / footerSubjCount;
-  const term2Pct = term2Total / footerSubjCount;
-  const term3Pct = term3Total / footerSubjCount;
+  const term1Pct = term1Total / countGraded("t1");
+  const term2Pct = term2Total / countGraded("t2");
+  const term3Pct = term3Total / countGraded("t3");
   const studentHasTerm3 = rows.some((r) => r.t3.test !== "" || r.t3.exam !== "");
   // YEARLY TOTAL MARKS = 1st term total + 2nd term total + 3rd term total —
   // straight sum, no division.
@@ -284,6 +296,31 @@ async function generateReportCard(res, { student, classDoc, subjects, terms, ter
   const usableW = pageW - marginX * 2;
   const hasLogo = fs.existsSync(LOGO_PATH);
 
+  // ── Fill-the-page layout ──
+  // The card must use the whole A4 sheet when printed. Every block has a
+  // base height; whatever vertical space is left over (it depends on how
+  // many subjects the class offers) is shared out: table rows grow first
+  // (up to a cap), and the rest is spread across the banner, student
+  // info block, comments block and the gaps between sections, so the
+  // card ends at the bottom margin instead of leaving the page half empty.
+  // Many subjects -> rows shrink instead, so it still fits on one page.
+  const TOP = 24;
+  const BOTTOM = pageH - 30;
+  const FIXED_H = 336; // heights of everything that is not a table row at base size
+  const rowUnits = Math.max(rows.length, 1) + 6; // subject rows + 2 header + 2 summary + 2 key rows
+  let ROW_H = Math.min(24, Math.max(9, (BOTTOM - TOP - FIXED_H) / rowUnits));
+  const extra = Math.max(0, BOTTOM - TOP - (FIXED_H + ROW_H * rowUnits));
+  const L = {
+    banner: 64 + extra * 0.10,
+    infoRowH: 13.5 + (extra * 0.15) / 6,
+    commentRowH: 24 + (extra * 0.20) / 3,
+    gap: (extra * 0.35) / 6,
+  };
+  ROW_H += (extra * 0.20) / rowUnits;
+  const FS = Math.min(1.18, Math.max(0.85, ROW_H / 15.5)); // font scale for table text
+  const CELL_SIZE = 6.9 * FS;
+  const HEAD_SIZE = 6.3 * FS;
+
   // ── Palette — clean blue, lavender, black & red ──
   const ROYAL = GRID_BLUE; // borders, lines, headings, logo details
   const ROYAL_2 = "#111d4a"; // deeper royal shade for the group header row
@@ -335,8 +372,9 @@ async function generateReportCard(res, { student, classDoc, subjects, terms, ter
   }
 
   // ── Header banner (lavender, rounded, crest medallions) ──
-  let y = 24;
-  const bannerH = 64;
+  let y = TOP;
+  const bannerH = L.banner;
+  const bo = (bannerH - 64) / 2; // keeps the banner text centred when the banner is taller
   doc.roundedRect(marginX, y, usableW, bannerH, 8).fill(LAVENDER);
 
   if (hasLogo) {
@@ -347,15 +385,15 @@ async function generateReportCard(res, { student, classDoc, subjects, terms, ter
   const textX = marginX + 66;
   const textW = usableW - 132;
   doc.font("Helvetica-Bold").fontSize(14).fillColor(ROYAL)
-    .text((settings.schoolName || "Nurul-Haq Islamic Academy").toUpperCase(), textX, y + 7, { width: textW, align: "center" });
+    .text((settings.schoolName || "Nurul-Haq Islamic Academy").toUpperCase(), textX, y + 7 + bo, { width: textW, align: "center" });
   doc.font("Helvetica").fontSize(7.3).fillColor(BLACK)
-    .text((settings.address || "").toUpperCase(), textX, y + 24, { width: textW, align: "center" });
+    .text((settings.address || "").toUpperCase(), textX, y + 24 + bo, { width: textW, align: "center" });
   doc.font("Helvetica").fontSize(6.8).fillColor(ROYAL)
-    .text(`"${settings.motto || "Knowledge and Perseverance"}"`, textX, y + 35, { width: textW, align: "center" });
+    .text(`"${settings.motto || "Knowledge and Perseverance"}"`, textX, y + 35 + bo, { width: textW, align: "center" });
   doc.font("Helvetica").fontSize(6.8).fillColor(BLACK)
-    .text(`Tel: ${settings.phone || ""}`, textX, y + 46, { width: textW, align: "center" });
+    .text(`Tel: ${settings.phone || ""}`, textX, y + 46 + bo, { width: textW, align: "center" });
 
-  y += bannerH + 8;
+  y += bannerH + 8 + L.gap;
 
   // ── Royal-blue accent divider with a small cyan diamond ornament ──
   doc.moveTo(marginX, y).lineTo(marginX + usableW / 2 - 8, y).lineWidth(1.4).stroke(ROYAL);
@@ -373,13 +411,14 @@ async function generateReportCard(res, { student, classDoc, subjects, terms, ter
   const pillX = marginX + (usableW - titleW) / 2;
   roundedFillStroke(pillX, y, titleW, 17, 8.5, LAVENDER, ROYAL, 1);
   doc.fillColor(ROYAL).text(titleText, pillX, y + 4.5, { width: titleW, align: "center" });
-  y += 17 + 8;
+  y += 17 + 8 + L.gap;
 
   // ── Student info card ──
-  const photoW = 62, photoH = 72;
+  const photoScale = Math.min(1.25, L.infoRowH / 13.5);
+  const photoW = 62 * photoScale, photoH = 72 * photoScale;
   const cardPad = 10;
   const infoRows = 6;
-  const cardH = Math.max(infoRows * 13.5, photoH) + cardPad * 2;
+  const cardH = Math.max(infoRows * L.infoRowH, photoH) + cardPad * 2;
   roundedFillStroke(marginX, y, usableW, cardH, 7, CARD_BG, BORDER, 1);
 
   const infoTop = y + cardPad;
@@ -442,7 +481,7 @@ async function generateReportCard(res, { student, classDoc, subjects, terms, ter
       } else {
         fitOneLine(String(value), x + w * 0.5, iy, w * 0.5, 7.2, 5.8, "Helvetica", BLACK);
       }
-      iy += 13.5;
+      iy += L.infoRowH;
     });
     return iy;
   }
@@ -453,27 +492,28 @@ async function generateReportCard(res, { student, classDoc, subjects, terms, ter
 
   // Photo box — rounded, royal-blue-framed
   const photoX = marginX + usableW - cardPad - photoW;
-  roundedFillStroke(photoX, infoTop, photoW, photoH, 4, "#ffffff", ROYAL, 1.2);
+  const photoY = infoTop + (infoRows * L.infoRowH - photoH) / 2; // vertically centred in the card
+  roundedFillStroke(photoX, photoY, photoW, photoH, 4, "#ffffff", ROYAL, 1.2);
   const photoSrc = resolvePhotoImage(student.avatarUrl);
   if (photoSrc) {
     doc.save();
-    doc.roundedRect(photoX + 2, infoTop + 2, photoW - 4, photoH - 4, 3).clip();
+    doc.roundedRect(photoX + 2, photoY + 2, photoW - 4, photoH - 4, 3).clip();
     // "cover" (not "fit") so the photo fills the whole placeholder box —
     // fit would letterbox/leave gaps or crop off-center depending on the
     // source aspect ratio, which is what was making photos look like only
     // half showed. cover scales to fill the box completely, then centers
     // and clips the overflow evenly on both sides.
-    doc.image(photoSrc, photoX + 2, infoTop + 2, {
+    doc.image(photoSrc, photoX + 2, photoY + 2, {
       cover: [photoW - 4, photoH - 4],
       align: "center",
       valign: "center",
     });
     doc.restore();
   } else {
-    doc.font("Helvetica").fontSize(7).fillColor(MUTED).text("PHOTO", photoX, infoTop + photoH / 2 - 4, { width: photoW, align: "center" });
+    doc.font("Helvetica").fontSize(7).fillColor(MUTED).text("PHOTO", photoX, photoY + photoH / 2 - 4, { width: photoW, align: "center" });
   }
 
-  y += cardH + 8;
+  y += cardH + 8 + L.gap;
 
   // ── Academic performance table ──
   const tableX = marginX + (usableW - TABLE_WIDTH) / 2;
@@ -548,7 +588,7 @@ async function generateReportCard(res, { student, classDoc, subjects, terms, ter
     // RANK, GRD and REMARKS are always black, regardless of pass/fail.
     cellRect(doc, x, ty, YEARLY_SUBCOLS[2], ROW_H, r.rank, { size: CELL_SIZE, fill: zebra, color: BLACK }); x += YEARLY_SUBCOLS[2];
     cellRect(doc, x, ty, YEARLY_SUBCOLS[3], ROW_H, r.grade, { size: CELL_SIZE, bold: true, fill: gradeTint, color: BLACK }); x += YEARLY_SUBCOLS[3];
-    cellRect(doc, x, ty, YEARLY_SUBCOLS[4], ROW_H, r.remark, { size: 5.3, fill: gradeTint, color: BLACK });
+    cellRect(doc, x, ty, YEARLY_SUBCOLS[4], ROW_H, r.remark, { size: 5.3 * FS, fill: gradeTint, color: BLACK });
     ty += ROW_H;
   });
 
@@ -618,7 +658,7 @@ async function generateReportCard(res, { student, classDoc, subjects, terms, ter
   // Crisp rounded royal-blue frame around the whole table
   doc.roundedRect(tableX - 1, tableTopY - 1, TABLE_WIDTH + 2, ty - tableTopY + 1, 3).lineWidth(1.3).stroke(GRID_BLUE);
 
-  ty += 7;
+  ty += 7 + L.gap;
 
   // ── Grading key — "KEYS TO RATING" header bar (lavender header, cream
   // legend cells, per the school's palette) ──
@@ -634,14 +674,14 @@ async function generateReportCard(res, { student, classDoc, subjects, terms, ter
     cellRect(doc, kx, ty, keyW, ROW_H, k, { size: 5.7, bold: true, fill: CREAM, color: BLACK });
     kx += keyW;
   });
-  ty += ROW_H + 8;
+  ty += ROW_H + 8 + L.gap;
 
   // ── Comments, signatures & promotion status — with the official
   // stamp broken out into its own section on the right, shown clean
   // (no outline) and as large as the space allows ──
   const stampColW = 104;
   const infoColW = TABLE_WIDTH - stampColW;
-  const commentRowH = 24;
+  const commentRowH = L.commentRowH;
   const commentsBlockH = commentRowH * 3;
   const blockTop = ty;
   const cPad = 8;
@@ -725,7 +765,7 @@ async function generateReportCard(res, { student, classDoc, subjects, terms, ter
       .text("OFFICIAL STAMP", stampX, blockTop + commentsBlockH / 2 - 4, { width: stampColW, align: "center" });
   }
 
-  ty = blockTop + commentsBlockH + 8;
+  ty = blockTop + commentsBlockH + 8 + L.gap;
   doc.moveTo(tableX, ty).lineTo(tableX + TABLE_WIDTH, ty).lineWidth(0.7).stroke(GRID_BLUE);
   ty += 4;
   doc.font("Helvetica").fontSize(6.6).fillColor(MUTED)

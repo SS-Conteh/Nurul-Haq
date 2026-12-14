@@ -38,8 +38,11 @@ async function computeFeeStatus(studentId, amount, excludeFeeId = null) {
     path: "classId",
     select: "name level classGroup",
   });
-  if (!student) return res.status(404).json({ message: "Student not found" });
-  if (req.user.role !== "student" && !levelAllowed(req.user, student.classId?.level)) return res.status(403).json({ message: "This student is outside your school section" });
+  // NOTE: this helper has no access to req/res. Section/scope checks are
+  // already done in the route handlers (studentInScope) before this is
+  // called, so here we only throw — the route's catch block turns it into
+  // a clean error message.
+  if (!student) throw new Error("Student not found");
   const settings = await Settings.findOne();
   // Per-CLASS fee first (Settings → Fee Structure by Class), falling back
   // to the level-wide figure for any class that hasn't been given its own.
