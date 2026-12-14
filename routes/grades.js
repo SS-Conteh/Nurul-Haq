@@ -6,6 +6,8 @@ const { getStudentGradeAccess } = require("../utils/gradeAccess");
 const { protect, authorize } = require("../middleware/auth");
 const { yearFilter, currentTermString } = require("../utils/academicYear");
 const { sectionScope, scopedClassIds, levelAllowed, studentInScope } = require("../utils/accessScope");
+const SchoolClass = require("../models/SchoolClass");
+const { sameSubject, canonicalSubject, subjectVariants } = require("../utils/subjects");
 
 const router = express.Router();
 
@@ -20,7 +22,7 @@ router.get("/", protect, async (req, res) => {
   const filter = { ...yearFilter(settings?.academicYear, req.query.ay) };
   if (req.query.studentId) filter.student = req.query.studentId;
   if (req.query.term) filter.term = req.query.term;
-  if (req.query.subject) filter.subject = req.query.subject;
+  if (req.query.subject) filter.subject = { $in: await subjectVariants(Grade, req.query.subject) };
 
   // Students may only see their own grades. Fee-based grade access is
   // enforced BEFORE querying grades so a locked student receives no grade
@@ -80,7 +82,7 @@ router.get("/", protect, async (req, res) => {
   // teach), or — if they're a Class Master — grades for any subject but only
   // for the students in their own class.
   if (req.user.role === "teacher") {
-    const ownSubjects = req.user.subjects || [];
+    const ownSubjects = await subjectVariants(Grade, req.user.subjects || []);
     const ownClassIds = [...new Set([
       ...(req.user.classesTaught || []),
       ...(req.user.classMasterOf || []),
@@ -117,14 +119,19 @@ router.post(
   authorize("teacher", "juniorAdmin", "admin"),
   async (req, res) => {
     try {
-      const { classId, subject, term, entries } = req.body || {};
-      if (!classId || !subject || !term || !Array.isArray(entries) || !entries.length) {
+      const { classId, term, entries } = req.body || {};
+      if (!classId || !req.body?.subject || !term || !Array.isArray(entries) || !entries.length) {
         return res.status(400).json({ message: "Class, subject, term and at least one student grade are required." });
       }
       if (entries.length > 500) {
         return res.status(400).json({ message: "A grade sheet cannot contain more than 500 students." });
       }
 
+      // Always store the grade under the CLASS's own spelling of the subject
+      // (e.g. "Al-Hurof"), whatever spelling the teacher's profile uses
+      // ("AL-Hurof"), so admin pages and report cards find it.
+      const bulkClass = await SchoolClass.findById(classId).select("subjects").lean();
+      const subject = canonicalSubject(bulkClass?.subjects, req.body.subject);
       const section = sectionScope(req.user);
       const studentIds = entries.map((row) => String(row.student || ""));
       if (studentIds.some((id) => !/^[a-f\d]{24}$/i.test(id))) {
@@ -157,7 +164,7 @@ router.post(
             return res.status(403).json({ message: "You can only submit grades for classes assigned to you." });
           }
           const isClassMaster = (req.user.classMasterOf || []).some((id) => String(id) === String(student.classId));
-          if (!isClassMaster && req.user.subjects?.length && !req.user.subjects.includes(subject)) {
+          if (!isClassMaster && req.user.subjects?.length && !req.user.subjects.some((s) => sameSubject(s, subject))) {
             return res.status(403).json({ message: "You can only submit grades for your own subject(s) unless you are the Class Master of that class." });
           }
         } else if (section !== "all" && !(await studentInScope(req.user, row.student))) {
@@ -184,7 +191,7 @@ router.post(
 
       const existing = await Grade.find({
         student: { $in: studentIds },
-        subject,
+        subject: { $in: await subjectVariants(Grade, subject) },
         term,
       }).select("student").lean();
       if (existing.length) {
@@ -230,10 +237,13 @@ router.post(
   authorize("teacher", "juniorAdmin", "admin"),
   async (req, res) => {
     try {
-      const { student, subject, term, test, examScore, remark, position } = req.body;
+      const { student, term, test, examScore, remark, position } = req.body;
       const section = sectionScope(req.user);
       const scopedStudent = await User.findById(student).select("classId");
       if (!scopedStudent) return res.status(404).json({ message: "Student not found" });
+      // Store under the class's own spelling of the subject (see bulk route).
+      const singleClass = scopedStudent.classId ? await SchoolClass.findById(scopedStudent.classId).select("subjects").lean() : null;
+      const subject = canonicalSubject(singleClass?.subjects, req.body.subject);
       // Administrative section isolation applies to admin accounts. Teachers
       // are scoped separately below by their explicitly assigned classes;
       // sectionScope(teacher) is intentionally "none", so applying the admin
@@ -253,7 +263,7 @@ router.post(
           return res.status(403).json({ message: "You can only submit grades for classes assigned to you." });
         }
         const masterIds = new Set((req.user.classMasterOf || []).map(String));
-        if (!masterIds.has(String(studentDocForAuthorization.classId)) && req.user.subjects?.length && !req.user.subjects.includes(subject)) {
+        if (!masterIds.has(String(studentDocForAuthorization.classId)) && req.user.subjects?.length && !req.user.subjects.some((s) => sameSubject(s, subject))) {
           return res.status(403).json({ message: "You can only submit grades for your own subject(s) unless you are the Class Master of that class." });
         }
       }
@@ -276,7 +286,7 @@ router.post(
           });
         }
       }
-      let grade = await Grade.findOne({ student, subject, term });
+      let grade = await Grade.findOne({ student, subject: { $in: await subjectVariants(Grade, subject) }, term });
       if (grade) {
         // Once a teacher has entered a grade, it's locked from their side —
         // only an Admin (General or Junior School) can go back and correct

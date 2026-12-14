@@ -2,6 +2,7 @@ const fs = require("fs");
 const path = require("path");
 const PDFDocument = require("pdfkit");
 const { ordinal, gradeFor, rankDescending } = require("./reportCardHelpers");
+const { subjectKey } = require("./subjects");
 
 const LOGO_PATH = path.join(__dirname, "..", "assets", "logo.jpeg");
 const STAMP_PATH = path.join(__dirname, "..", "assets", "stamp.png");
@@ -94,11 +95,19 @@ async function computeRoster(Grade, User, student, classId, subjects, terms) {
   // for per-subject / per-term ranking exactly like the paper report card.
   const classmates = await User.find({ role: "student", classId }).select("_id");
   const classmateIds = classmates.map((c) => c._id);
-  const allGrades = await Grade.find({
-    student: { $in: classmateIds },
-    subject: { $in: subjects },
-    term: { $in: terms },
-  });
+  // Match each stored grade to the class's subject list ignoring case /
+  // spacing / punctuation ("AL-Hurof" == "Al-Hurof", "CPA" == "C P A"), and
+  // re-label it with the class's own spelling so every lookup below lines up.
+  // (Fetching by an exact subject list silently dropped grades saved under a
+  // different spelling — they were "submitted" yet missing from the card.)
+  const canonBySubjectKey = new Map(subjects.map((s) => [subjectKey(s), s]));
+  const query = Grade.find({ student: { $in: classmateIds }, term: { $in: terms } });
+  const found = typeof query.lean === "function" ? await query.lean() : await query;
+  const allGrades = [];
+  for (const g of found) {
+    const canon = canonBySubjectKey.get(subjectKey(g.subject));
+    if (canon) allGrades.push({ ...g, subject: canon });
+  }
   return { classmateIds, allGrades, classSize: classmateIds.length };
 }
 

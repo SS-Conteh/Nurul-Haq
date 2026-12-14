@@ -111,7 +111,17 @@ app.use(errorHandler);
 
 const PORT = process.env.PORT || 5000;
 
-connectDB().then(() => {
+connectDB().then(async () => {
+  // Grades saved under a different spelling of a subject (e.g. "AL-Hurof"
+  // vs the class's "Al-Hurof") are rewritten to the class's spelling so they
+  // show up everywhere. Idempotent — does nothing once everything matches.
+  try {
+    const { normalizeGradeSubjects } = require("./utils/subjects");
+    const fixed = await normalizeGradeSubjects(require("./models/Grade"), require("./models/SchoolClass"));
+    if (fixed) console.log(`[NHIA-SMS] Normalised subject names on ${fixed} grade record(s).`);
+  } catch (err) {
+    console.error("[NHIA-SMS] Subject-name clean-up skipped:", err.message);
+  }
   app.listen(PORT, () => {
     console.log(`[NHIA-SMS] API server running on http://localhost:${PORT}`);
     startKeepAlive();

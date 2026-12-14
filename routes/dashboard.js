@@ -1,4 +1,5 @@
 const express = require("express");
+const { subjectVariants } = require("../utils/subjects");
 const User = require("../models/User");
 const SchoolClass = require("../models/SchoolClass");
 const Grade = require("../models/Grade");
@@ -218,7 +219,7 @@ router.get("/", protect, async (req, res) => {
     const settings = await Settings.findOne();
     const subjectGrades = (req.user.subjects || []).length
       ? await Grade.find({
-          subject: { $in: req.user.subjects },
+          subject: { $in: await subjectVariants(Grade, req.user.subjects) },
           student: { $in: scopeStudents.map((s) => s._id) },
           ...yearFilter(settings?.academicYear, requestedYear),
           ...(req.query.term ? { term: req.query.term } : {}),
